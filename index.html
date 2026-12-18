@@ -3,48 +3,266 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ZEED Tracker</title>
+  <title>ZEED Tracker — 192.168.1.33</title>
   <style>
-    body{font-family:system-ui;background:#111;color:#fff;text-align:center;padding:20px}
-    button{padding:14px 18px;margin:6px;font-size:16px;border:0;border-radius:10px}
-    video{width:100%;max-width:480px;margin-top:14px;border-radius:12px;background:#000}
+    :root {
+      --bg: #0b0f14;
+      --panel: #131a22;
+      --text: #eef3f8;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --danger: #ef4444;
+      --ok: #22c55e;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 16px;
+      gap: 12px;
+    }
+    .wrap { width: 100%; max-width: 520px; display: flex; flex-direction: column; gap: 12px; }
+    .stage {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 4 / 3;
+      background: #000;
+      border-radius: 14px;
+      overflow: hidden;
+      border: 1px solid #243040;
+    }
+    video, canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      transform: scaleX(-1);
+    }
+    .row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+    .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    button {
+      padding: 12px;
+      border: 0;
+      border-radius: 10px;
+      font-size: 15px;
+      font-weight: 700;
+      cursor: pointer;
+      background: var(--panel);
+      color: var(--text);
+      border: 1px solid #273547;
+    }
+    button.primary { background: var(--accent); color: #061018; border: 0; }
+    button.active { background: var(--ok); color: #05130a; border: 0; }
+    button.stop { background: var(--danger); color: #fff; border: 0; }
+    .card {
+      background: var(--panel);
+      border: 1px solid #243040;
+      border-radius: 12px;
+      padding: 10px 12px;
+      font-size: 13px;
+      line-height: 1.7;
+      color: var(--muted);
+    }
+    .card b { color: var(--text); }
+    .ctrl { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    input[type="range"] { width: 62%; }
   </style>
 </head>
 <body>
-  <h3>ZEED CAM TRACKER</h3>
-  <button onclick="cmd('left')">يسار</button>
-  <button onclick="cmd('stop')">إيقاف</button>
-  <button onclick="cmd('right')">يمين</button>
-  <button onclick="cam()">كاميرا</button>
-  <button onclick="auto=!auto">تتبع</button>
-  <video id="v" autoplay playsinline muted></video>
-  <canvas id="c" width="160" height="90" hidden></canvas>
+  <div class="wrap">
+    <div class="stage">
+      <video id="video" playsinline muted autoplay></video>
+      <canvas id="overlay"></canvas>
+    </div>
+
+    <div class="row-2">
+      <button id="btnCam" class="primary">تشغيل الكاميرا</button>
+      <button id="btnTrack">تفعيل التتبع</button>
+    </div>
+
+    <div class="row">
+      <button id="btnLeft">يسار</button>
+      <button id="btnStop" class="stop">إيقاف</button>
+      <button id="btnRight">يمين</button>
+    </div>
+
+    <div class="card">
+      <div class="ctrl">
+        <span>سرعة الإقلاع (PWM): <b id="spdVal">620</b></span>
+        <input id="spdRange" type="range" min="350" max="1023" step="10" value="620" />
+      </div>
+      <div class="ctrl">
+        <span>عكس الاتجاه</span>
+        <input id="invertChk" type="checkbox" />
+      </div>
+      <div>ESP: <b>http://192.168.1.33</b> | الحالة: <b id="statusTxt">جاهز</b></div>
+      <div>إزاحة الحركة (dx): <b id="dxTxt">0</b> | آخر أمر: <b id="cmdTxt">stop</b></div>
+    </div>
+  </div>
+
+  <canvas id="work" width="160" height="120" style="display:none;"></canvas>
+
   <script>
-    const ESP="http:/192.168.1.33";
-    let auto=false,prev=null,last=0;
-    const cmd=d=>fetch(`${ESP}/cmd?dir=${d}&spd=250`,{mode:"no-cors"}).catch(()=>{});
-    async function cam(){
-      v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:"user"}});
-      requestAnimationFrame(loop);
+    const ESP = "http://192.168.1.33";
+    const video = document.getElementById("video");
+    const overlay = document.getElementById("overlay");
+    const octx = overlay.getContext("2d");
+    const work = document.getElementById("work");
+    const wctx = work.getContext("2d", { willReadFrequently: true });
+
+    const btnCam = document.getElementById("btnCam");
+    const btnTrack = document.getElementById("btnTrack");
+    const btnLeft = document.getElementById("btnLeft");
+    const btnStop = document.getElementById("btnStop");
+    const btnRight = document.getElementById("btnRight");
+    const spdRange = document.getElementById("spdRange");
+    const spdVal = document.getElementById("spdVal");
+    const invertChk = document.getElementById("invertChk");
+    const statusTxt = document.getElementById("statusTxt");
+    const dxTxt = document.getElementById("dxTxt");
+    const cmdTxt = document.getElementById("cmdTxt");
+
+    let tracking = false;
+    let prevFrame = null;
+    let lastSentDir = "stop";
+    let lastSentAt = 0;
+    let inFlight = false;
+    let rafId = null;
+
+    const COOLDOWN_MS = 280;
+    const DEADZONE = 16; // عتبة تجاهل الاهتزاز البسيط
+
+    spdRange.addEventListener("input", () => {
+      spdVal.textContent = spdRange.value;
+    });
+
+    async function sendCmd(dir, force = false) {
+      const spd = Number(spdRange.value);
+      const now = Date.now();
+      if (!force && dir === lastSentDir && (now - lastSentAt) < 900) return;
+      if (!force && (now - lastSentAt) < COOLDOWN_MS) return;
+      if (inFlight && !force) return;
+
+      inFlight = true;
+      lastSentDir = dir;
+      lastSentAt = now;
+      cmdTxt.textContent = `${dir} (${spd})`;
+
+      const url = `${ESP}/cmd?dir=${encodeURIComponent(dir)}&spd=${dir === "stop" ? 0 : spd}`;
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 1200);
+        const res = await fetch(url, { mode: "cors", cache: "no-store", signal: ctrl.signal });
+        clearTimeout(timer);
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        statusTxt.textContent = "متصل";
+      } catch (err) {
+        // fallback للـ Safari / Mixed Content إذا حجب fetch
+        const img = new Image();
+        img.src = url + "&_t=" + now;
+        statusTxt.textContent = "إرسال مباشر (تحقق من Safari)";
+      } finally {
+        inFlight = false;
+      }
     }
-    function loop(){
-      if(auto&&v.readyState===4){
-        const ctx=c.getContext("2d"); ctx.drawImage(v,0,0,160,90);
-        const f=ctx.getImageData(0,0,160,90).data;
-        if(prev){
-          let sx=0,n=0;
-          for(let y=0;y<90;y+=3)for(let x=0;x<160;x+=3){
-            const i=(y*160+x)*4;
-            if(Math.abs(f[i]-prev[i])+Math.abs(f[i+1]-prev[i+1])>90){sx+=x;n++;}
-          }
-          if(n>60&&Date.now()-last>300){
-            last=Date.now(); const ax=sx/n;
-            cmd(ax<65?"left":ax>95?"right":"stop");
+
+    btnCam.addEventListener("click", async () => {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
+          audio: false
+        });
+        video.srcObject = stream;
+        await video.play();
+        overlay.width = video.videoWidth || 640;
+        overlay.height = video.videoHeight || 480;
+        statusTxt.textContent = "الكاميرا تعمل";
+        if (!rafId) loopTrack();
+      } catch (e) {
+        statusTxt.textContent = "تعذر فتح الكاميرا: " + e.message;
+      }
+    });
+
+    btnTrack.addEventListener("click", () => {
+      tracking = !tracking;
+      prevFrame = null;
+      btnTrack.classList.toggle("active", tracking);
+      btnTrack.textContent = tracking ? "إيقاف التتبع" : "تفعيل التتبع";
+      if (!tracking) sendCmd("stop", true);
+    });
+
+    btnLeft.addEventListener("click", () => { tracking = false; btnTrack.classList.remove("active"); btnTrack.textContent = "تفعيل التتبع"; sendCmd("left", true); });
+    btnRight.addEventListener("click", () => { tracking = false; btnTrack.classList.remove("active"); btnTrack.textContent = "تفعيل التتبع"; sendCmd("right", true); });
+    btnStop.addEventListener("click", () => { tracking = false; btnTrack.classList.remove("active"); btnTrack.textContent = "تفعيل التتبع"; sendCmd("stop", true); });
+
+    function loopTrack() {
+      rafId = requestAnimationFrame(loopTrack);
+      if (video.readyState < 2) return;
+
+      const w = work.width;
+      const h = work.height;
+      wctx.drawImage(video, 0, 0, w, h);
+      const curr = wctx.getImageData(0, 0, w, h).data;
+
+      octx.clearRect(0, 0, overlay.width, overlay.height);
+
+      if (!tracking || !prevFrame) {
+        prevFrame = new Uint8ClampedArray(curr);
+        return;
+      }
+
+      let sumX = 0;
+      let count = 0;
+      const thresh = 28;
+
+      for (let y = 8; y < h - 8; y += 2) {
+        for (let x = 8; x < w - 8; x += 2) {
+          const i = (y * w + x) * 4;
+          const diff =
+            Math.abs(curr[i] - prevFrame[i]) +
+            Math.abs(curr[i + 1] - prevFrame[i + 1]) +
+            Math.abs(curr[i + 2] - prevFrame[i + 2]);
+          if (diff > thresh * 3) {
+            sumX += x;
+            count++;
           }
         }
-        prev=new Uint8ClampedArray(f);
       }
-      requestAnimationFrame(loop);
+      prevFrame.set(curr);
+
+      const centerX = w / 2;
+      let targetDir = "stop";
+      let dx = 0;
+
+      if (count > 35) {
+        const avgX = sumX / count;
+        dx = Math.round(avgX - centerX);
+
+        // رسم نقطة مركز الحركة على الشاشة
+        const drawX = (avgX / w) * overlay.width;
+        const drawY = overlay.height * 0.5;
+        octx.beginPath();
+        octx.arc(drawX, drawY, 16, 0, Math.PI * 2);
+        octx.lineWidth = 4;
+        octx.strokeStyle = "#38bdf8";
+        octx.stroke();
+
+        if (Math.abs(dx) > DEADZONE) {
+          // في الكاميرا المعكوسة: حركة لليسار تعني dx سالب
+          targetDir = dx < 0 ? "left" : "right";
+          if (invertChk.checked) {
+            targetDir = targetDir === "left" ? "right" : "left";
+          }
+        }
+      }
+
+      dxTxt.textContent = `${dx} (n=${count})`;
+      sendCmd(targetDir, false);
     }
   </script>
 </body>
