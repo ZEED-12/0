@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ZEED Tracker</title>
+  <style>
+    body{font-family:system-ui;background:#111;color:#fff;text-align:center;padding:20px}
+    button{padding:14px 18px;margin:6px;font-size:16px;border:0;border-radius:10px}
+    video{width:100%;max-width:480px;margin-top:14px;border-radius:12px;background:#000}
+  </style>
+</head>
+<body>
+  <h3>ZEED CAM TRACKER</h3>
+  <button onclick="cmd('left')">يسار</button>
+  <button onclick="cmd('stop')">إيقاف</button>
+  <button onclick="cmd('right')">يمين</button>
+  <button onclick="cam()">كاميرا</button>
+  <button onclick="auto=!auto">تتبع</button>
+  <video id="v" autoplay playsinline muted></video>
+  <canvas id="c" width="160" height="90" hidden></canvas>
+  <script>
+    const ESP="http://192.168.4.1";
+    let auto=false,prev=null,last=0;
+    const cmd=d=>fetch(`${ESP}/cmd?dir=${d}&spd=250`,{mode:"no-cors"}).catch(()=>{});
+    async function cam(){
+      v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:"user"}});
+      requestAnimationFrame(loop);
+    }
+    function loop(){
+      if(auto&&v.readyState===4){
+        const ctx=c.getContext("2d"); ctx.drawImage(v,0,0,160,90);
+        const f=ctx.getImageData(0,0,160,90).data;
+        if(prev){
+          let sx=0,n=0;
+          for(let y=0;y<90;y+=3)for(let x=0;x<160;x+=3){
+            const i=(y*160+x)*4;
+            if(Math.abs(f[i]-prev[i])+Math.abs(f[i+1]-prev[i+1])>90){sx+=x;n++;}
+          }
+          if(n>60&&Date.now()-last>300){
+            last=Date.now(); const ax=sx/n;
+            cmd(ax<65?"left":ax>95?"right":"stop");
+          }
+        }
+        prev=new Uint8ClampedArray(f);
+      }
+      requestAnimationFrame(loop);
+    }
+  </script>
+</body>
+</html>
